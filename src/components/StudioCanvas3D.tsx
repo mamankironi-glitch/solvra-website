@@ -4,11 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
-import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 
 export type QualityTier = "high" | "balanced" | "performance";
 
@@ -30,14 +25,14 @@ const CHAPTER_LABELS = [
 
 // Desktop & Tablet Landscape Camera Spline (9.0m x 6.4m x 3.15m interior)
 const DESKTOP_POS_POINTS = [
-  new THREE.Vector3(-2.78, 1.54, 2.86), // Hero: wide balanced architectural shot
-  new THREE.Vector3(-1.35, 1.34, 0.38), // Interlude 1: Workstation & 3D SOLVRA signage
-  new THREE.Vector3(-1.82, 1.24, 0.12), // Interlude 2: Monitor & Laptop close-up
-  new THREE.Vector3(-2.45, 1.26, -0.02), // About: Industrial AI Robot & window daylight
-  new THREE.Vector3(-1.25, 1.42, 1.35), // Process: Open studio glide
-  new THREE.Vector3(-0.42, 1.38, 1.68), // Pricing: Meeting Room & 75" Analytics TV
-  new THREE.Vector3(0.28, 1.50, 2.32), // Executive Conference Suite
-  new THREE.Vector3(-1.95, 1.46, 2.74), // Contact / Footer: Full studio pull-back
+  new THREE.Vector3(-2.78, 1.54, 2.86),
+  new THREE.Vector3(-1.35, 1.34, 0.38),
+  new THREE.Vector3(-1.82, 1.24, 0.12),
+  new THREE.Vector3(-2.45, 1.26, -0.02),
+  new THREE.Vector3(-1.25, 1.42, 1.35),
+  new THREE.Vector3(-0.42, 1.38, 1.68),
+  new THREE.Vector3(0.28, 1.50, 2.32),
+  new THREE.Vector3(-1.95, 1.46, 2.74),
 ];
 
 const DESKTOP_LOOK_POINTS = [
@@ -51,16 +46,16 @@ const DESKTOP_LOOK_POINTS = [
   new THREE.Vector3(0.36, 1.26, -1.62),
 ];
 
-// Dedicated Portrait / Smartphone Camera Spline (prevents horizontal cropping on 390x844 & 360x800)
+// Dedicated Portrait / Smartphone Camera Spline
 const PORTRAIT_POS_POINTS = [
-  new THREE.Vector3(-1.85, 1.62, 2.92), // Hero: centered studio depth
-  new THREE.Vector3(-1.45, 1.38, 0.85), // Workstation & 3D SOLVRA sign
-  new THREE.Vector3(-2.05, 1.28, 0.45), // Monitor & Laptop
-  new THREE.Vector3(-2.45, 1.28, 0.35), // AI Assistant & Window
-  new THREE.Vector3(-0.65, 1.48, 1.85), // Studio Center
-  new THREE.Vector3(0.35, 1.45, 2.25), // Meeting Room
-  new THREE.Vector3(0.75, 1.52, 2.48), // Conference Table
-  new THREE.Vector3(-1.20, 1.54, 2.85), // Pull-back
+  new THREE.Vector3(-1.85, 1.62, 2.92),
+  new THREE.Vector3(-1.45, 1.38, 0.85),
+  new THREE.Vector3(-2.05, 1.28, 0.45),
+  new THREE.Vector3(-2.45, 1.28, 0.35),
+  new THREE.Vector3(-0.65, 1.48, 1.85),
+  new THREE.Vector3(0.35, 1.45, 2.25),
+  new THREE.Vector3(0.75, 1.52, 2.48),
+  new THREE.Vector3(-1.20, 1.54, 2.85),
 ];
 
 const PORTRAIT_LOOK_POINTS = [
@@ -73,6 +68,72 @@ const PORTRAIT_LOOK_POINTS = [
   new THREE.Vector3(1.95, 1.18, -1.65),
   new THREE.Vector3(0.15, 1.20, -1.65),
 ];
+
+/**
+ * Generate a physically grounded architectural equirectangular IBL environment map:
+ * - Soft neutral-warm ceiling bounce
+ * - Cool daylight window glow on -X
+ * - Dark slate floor absorption so dark navy walls & concrete floors keep rich contrast
+ */
+function createArchitecturalIBL(pmrem: THREE.PMREMGenerator): THREE.Texture {
+  const w = 128;
+  const h = 64;
+  const data = new Uint8Array(w * h * 4);
+
+  for (let y = 0; y < h; y++) {
+    const v = y / (h - 1); // 0 = bottom (-Y), 1 = top (+Y)
+    const theta = (1 - v) * Math.PI;
+    const ny = Math.cos(theta);
+
+    for (let x = 0; x < w; x++) {
+      const u = x / (w - 1);
+      const phi = (u - 0.5) * Math.PI * 2;
+      const nx = Math.sin(theta) * Math.cos(phi);
+
+      // Base architectural gradient: grounded dark floor -> neutral walls -> soft warm ceiling
+      let r = 0.24;
+      let g = 0.26;
+      let b = 0.30;
+
+      if (ny > 0.15) {
+        // Upper hemisphere / ceiling
+        const t = Math.min(1, (ny - 0.15) / 0.85);
+        r = 0.28 + 0.36 * t;
+        g = 0.30 + 0.35 * t;
+        b = 0.34 + 0.32 * t;
+      } else if (ny < -0.1) {
+        // Lower hemisphere / grounded concrete floor bounce
+        const t = Math.min(1, (-ny - 0.1) / 0.9);
+        r = 0.22 * (1 - t * 0.72);
+        g = 0.24 * (1 - t * 0.72);
+        b = 0.27 * (1 - t * 0.70);
+      }
+
+      // Cool natural daylight window highlight on -X side
+      if (nx < -0.35 && ny > -0.25 && ny < 0.75) {
+        const win = Math.pow(Math.min(1, (-nx - 0.35) / 0.65), 1.6);
+        r += win * 0.32;
+        g += win * 0.38;
+        b += win * 0.48;
+      }
+
+      const idx = (y * w + x) * 4;
+      data[idx] = Math.min(255, Math.round(r * 255));
+      data[idx + 1] = Math.min(255, Math.round(g * 255));
+      data[idx + 2] = Math.min(255, Math.round(b * 255));
+      data[idx + 3] = 255;
+    }
+  }
+
+  const eqTex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  eqTex.mapping = THREE.EquirectangularReflectionMapping;
+  eqTex.colorSpace = THREE.SRGBColorSpace;
+  eqTex.needsUpdate = true;
+
+  const envRT = pmrem.fromEquirectangular(eqTex);
+  eqTex.dispose();
+  return envRT.texture;
+}
 
 function detectQualityTier(gl: WebGLRenderingContext | WebGL2RenderingContext): QualityTier {
   const w = window.innerWidth;
@@ -160,7 +221,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       tier = detectQualityTier(gl);
       setQualityTier(tier);
 
-      const dprCap = tier === "high" ? 1.75 : tier === "balanced" ? 1.35 : 1.15;
+      const dprCap = tier === "high" ? 2.0 : tier === "balanced" ? 1.5 : 1.15;
       renderer = new THREE.WebGLRenderer({
         antialias: tier !== "performance",
         alpha: false,
@@ -168,8 +229,9 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
       renderer.setSize(container.clientWidth, container.clientHeight);
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.04;
+      // AgX Tone Mapping matches Blender 5.0's AgX color management with natural highlight roll-off
+      renderer.toneMapping = THREE.AgXToneMapping;
+      renderer.toneMappingExposure = 0.90;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.shadowMap.enabled = tier !== "performance";
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -182,13 +244,12 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
     }
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#050c18");
-    scene.fog = new THREE.FogExp2("#071224", 0.015);
+    scene.background = new THREE.Color("#071224");
 
     const pmrem = new THREE.PMREMGenerator(renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.035).texture;
+    const envTex = createArchitecturalIBL(pmrem);
     scene.environment = envTex;
-    scene.environmentIntensity = tier === "high" ? 0.68 : 0.56;
+    scene.environmentIntensity = 0.40;
 
     const aspect = container.clientWidth / Math.max(1, container.clientHeight);
     const isPortraitInitial = aspect < 1.0;
@@ -199,12 +260,13 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       60
     );
 
-    // AAA-Inspired Architectural Lighting Rig
-    const hemi = new THREE.HemisphereLight("#eef5ff", "#1a2333", 0.88);
+    // Physically Calibrated Architectural Lighting Rig (Zero Overexposure, Zero Bloom Haze)
+    // 1. Soft sky-to-floor ambient bounce
+    const hemi = new THREE.HemisphereLight("#dce8f8", "#1d2534", 0.52);
     scene.add(hemi);
 
-    // Primary Crisp Sunbeam through West Curtain Window (X = -4.5)
-    const sun = new THREE.DirectionalLight("#fff6eb", 2.15);
+    // 2. Primary Natural Daylight Sunbeam through West Curtain Window (X = -4.5)
+    const sun = new THREE.DirectionalLight("#fff5e8", 1.55);
     sun.position.set(-7.8, 4.9, 1.9);
     sun.target.position.set(1.2, 0.5, -1.2);
     if (renderer.shadowMap.enabled) {
@@ -217,72 +279,31 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       sun.shadow.camera.right = 6;
       sun.shadow.camera.top = 5;
       sun.shadow.camera.bottom = -5;
-      sun.shadow.bias = -0.0004;
-      sun.shadow.normalBias = 0.018;
+      sun.shadow.bias = -0.0003;
+      sun.shadow.normalBias = 0.015;
     }
     scene.add(sun);
     scene.add(sun.target);
 
-    // Cool Sky Fill from West Window
-    const skyFill = new THREE.DirectionalLight("#cfe4ff", 0.55);
+    // 3. Soft Cool Sky Fill from West Window (gentle directional fill, no blowout)
+    const skyFill = new THREE.DirectionalLight("#cfe2ff", 0.34);
     skyFill.position.set(-5.5, 2.2, 0.0);
     scene.add(skyFill);
 
-    // Warm-White Interior Linear Pendant Lights (3400K)
-    const wsLight = new THREE.PointLight("#ffe6c7", 3.1, 7.8, 1.6);
+    // 4. Warm-White Interior Linear Pendant Lights (3400K, physically accurate decay = 2)
+    const wsLight = new THREE.PointLight("#ffe5c4", 1.15, 7.5, 2.0);
     wsLight.position.set(-2.15, 2.25, -1.55);
     scene.add(wsLight);
 
-    const meetLight = new THREE.PointLight("#ffe6c7", 3.6, 8.8, 1.6);
+    const meetLight = new THREE.PointLight("#ffe5c4", 1.35, 8.5, 2.0);
     meetLight.position.set(2.05, 2.22, -0.55);
     scene.add(meetLight);
 
-    // Subtle Electric-Blue Edge Wash on North Navy Feature Wall
-    const blueWash = new THREE.PointLight("#2563eb", 1.35, 6.0, 1.7);
+    // 5. Subtle Electric-Blue Edge Wash on North Navy Feature Wall
+    const blueWash = new THREE.PointLight("#2563eb", 0.55, 5.5, 2.0);
     blueWash.position.set(2.2, 2.35, -2.75);
     scene.add(blueWash);
 
-    // Subtle Daylight Motes (disabled in performance tier)
-    const moteCount = tier === "high" ? 55 : tier === "balanced" ? 28 : 0;
-    let motes: THREE.Points | null = null;
-    let moteGeo: THREE.BufferGeometry | null = null;
-    let moteMat: THREE.PointsMaterial | null = null;
-    if (moteCount > 0) {
-      const motePos = new Float32Array(moteCount * 3);
-      for (let i = 0; i < moteCount; i++) {
-        motePos[i * 3] = -4.0 + Math.random() * 6.5;
-        motePos[i * 3 + 1] = 0.4 + Math.random() * 2.3;
-        motePos[i * 3 + 2] = -2.6 + Math.random() * 4.8;
-      }
-      moteGeo = new THREE.BufferGeometry();
-      moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
-      moteMat = new THREE.PointsMaterial({
-        color: "#d4e6ff",
-        size: 0.016,
-        transparent: true,
-        opacity: 0.3,
-        depthWrite: false,
-      });
-      motes = new THREE.Points(moteGeo, moteMat);
-      scene.add(motes);
-    }
-
-    // Optional Post-Processing Composer for High Tier (subtle restrained bloom on LEDs only)
-    let composer: EffectComposer | null = null;
-    if (tier === "high") {
-      composer = new EffectComposer(renderer);
-      composer.addPass(new RenderPass(scene, camera));
-      const bloom = new UnrealBloomPass(
-        new THREE.Vector2(container.clientWidth, container.clientHeight),
-        0.16, // very restrained strength
-        0.42,
-        0.92 // high threshold so walls/white surfaces never glow
-      );
-      composer.addPass(bloom);
-      composer.addPass(new OutputPass());
-    }
-
-    // Dual Catmull-Rom Splines (Landscape vs Portrait)
     const desktopPosCurve = new THREE.CatmullRomCurve3(DESKTOP_POS_POINTS, false, "catmullrom", 0.5);
     const desktopLookCurve = new THREE.CatmullRomCurve3(DESKTOP_LOOK_POINTS, false, "catmullrom", 0.5);
     const portraitPosCurve = new THREE.CatmullRomCurve3(PORTRAIT_POS_POINTS, false, "catmullrom", 0.5);
@@ -293,7 +314,6 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
     let disposed = false;
     let readyTimestamp = 0;
 
-    // Local Draco + GLTFLoader
     const dracoLoader = new DRACOLoader();
     dracoLoader.setDecoderPath("/draco/");
     const loader = new GLTFLoader();
@@ -317,15 +337,27 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
                 mat.opacity = 0.22;
                 mat.roughness = 0.05;
                 mat.metalness = 0.1;
-              }
-              if (mat.name === "Mat_Blind_SolarScreen") {
+              } else if (mat.name === "Mat_Blind_SolarScreen") {
                 mat.transparent = true;
                 mat.opacity = 0.72;
-              }
-              if (mat.name === "Mat_LED_ElectricBlue") {
+              } else if (mat.name === "Mat_LED_ElectricBlue") {
+                mat.emissiveIntensity = 1.25;
                 pulseMaterials.push(mat);
+              } else if (mat.name === "Mat_LED_WarmWhite") {
+                mat.emissiveIntensity = 1.35;
+              } else if (
+                mat.name === "Mat_Screen_HeroUI" ||
+                mat.name === "Mat_Screen_MeetingUI" ||
+                mat.name === "Mat_Screen_TabletUI"
+              ) {
+                mat.emissiveIntensity = 0.62;
+                mat.roughness = 0.28;
+              } else if (mat.name === "Mat_Plant_Leaf") {
+                mat.roughness = 0.54;
+                mat.metalness = 0.0;
+              } else if (mat.name === "Mat_Wall_White" || mat.name === "Mat_Wall_LightGrey") {
+                mat.roughness = 0.78;
               }
-              // Ensure crisp anisotropic texture filtering on wood & concrete
               if (mat.map) {
                 mat.map.anisotropy = tier === "high" ? 8 : 4;
               }
@@ -366,7 +398,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
 
     const targetPos = activePosCurve().getPoint(0);
     const targetLook = activeLookCurve().getPoint(0);
-    const currentPos = targetPos.clone().add(new THREE.Vector3(-0.30, 0.10, 0.36));
+    const currentPos = targetPos.clone().add(new THREE.Vector3(-0.28, 0.08, 0.32));
     const currentLook = targetLook.clone();
 
     let targetScroll = 0;
@@ -400,7 +432,6 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       camera.fov = w < h ? 56 : 42;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      composer?.setSize(w, h);
     };
 
     const onContextLost = (e: Event) => {
@@ -428,28 +459,26 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       smoothMouseY += (mouseY - smoothMouseY) * 0.035;
 
       const clamped = Math.max(0, Math.min(1, smoothScroll));
-      const pCurve = activePosCurve();
-      const lCurve = activeLookCurve();
-      pCurve.getPoint(clamped, targetPos);
-      lCurve.getPoint(clamped, targetLook);
+      activePosCurve().getPoint(clamped, targetPos);
+      activeLookCurve().getPoint(clamped, targetLook);
 
       if (readyTimestamp > 0 && !isReducedMotion) {
         const entryT = Math.min(1, (now - readyTimestamp) / 3000);
         const easeOut = 1 - Math.pow(1 - entryT, 3);
-        targetPos.x += (1 - easeOut) * -0.22;
-        targetPos.z += (1 - easeOut) * 0.28;
+        targetPos.x += (1 - easeOut) * -0.20;
+        targetPos.z += (1 - easeOut) * 0.24;
         const baseFov = container.clientWidth < container.clientHeight ? 56 : 42;
         camera.fov = THREE.MathUtils.lerp(baseFov + 4, baseFov, easeOut);
         camera.updateProjectionMatrix();
       }
 
       if (!isReducedMotion) {
-        targetPos.y += Math.sin(tSec * 0.42) * 0.014;
-        targetPos.x += Math.cos(tSec * 0.30) * 0.010;
+        targetPos.y += Math.sin(tSec * 0.42) * 0.012;
+        targetPos.x += Math.cos(tSec * 0.30) * 0.009;
         if (window.innerWidth >= 1024) {
-          targetPos.x += smoothMouseX * 0.14;
-          targetPos.y -= smoothMouseY * 0.06;
-          targetLook.x += smoothMouseX * 0.07;
+          targetPos.x += smoothMouseX * 0.12;
+          targetPos.y -= smoothMouseY * 0.05;
+          targetLook.x += smoothMouseX * 0.06;
         }
       }
 
@@ -459,10 +488,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       camera.position.copy(currentPos);
       camera.lookAt(currentLook);
 
-      if (motes) {
-        motes.rotation.y = tSec * 0.01;
-      }
-      const pulse = 1.0 + Math.sin(tSec * 1.4) * 0.15;
+      const pulse = 1.0 + Math.sin(tSec * 1.4) * 0.12;
       for (let i = 0; i < pulseMaterials.length; i++) {
         pulseMaterials[i].emissiveIntensity = 1.2 * pulse;
       }
@@ -494,11 +520,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
         setScrollPct(pctInt);
       }
 
-      if (composer) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
     };
     rafId = requestAnimationFrame(animate);
 
@@ -510,9 +532,6 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       window.removeEventListener("resize", onResize);
       renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
       dracoLoader.dispose();
-      moteGeo?.dispose();
-      moteMat?.dispose();
-      composer?.dispose();
       pmrem.dispose();
       envTex.dispose();
       scene.traverse((obj) => {
@@ -544,7 +563,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       <img
         src="/studio-fallback.jpg"
         alt=""
-        className={`h-full w-full object-cover transition-opacity duration-[1600ms] ease-out ${
+        className={`h-full w-full object-cover transition-opacity duration-[1400ms] ease-out ${
           isReady && !webglFailed ? "opacity-0" : "opacity-100"
         }`}
       />
@@ -553,7 +572,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       {!webglFailed && (
         <div
           ref={mountRef}
-          className={`absolute inset-0 transition-opacity duration-[1600ms] ease-out ${
+          className={`absolute inset-0 transition-opacity duration-[1400ms] ease-out ${
             isReady ? "opacity-100" : "opacity-0"
           }`}
         />
@@ -561,10 +580,10 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
 
       {/* Top-edge gradient solely for navbar legibility */}
       <div
-        className="pointer-events-none absolute inset-x-0 top-0 h-32"
+        className="pointer-events-none absolute inset-x-0 top-0 h-28"
         style={{
           background:
-            "linear-gradient(180deg, rgba(6,15,30,0.48) 0%, rgba(6,15,30,0.0) 100%)",
+            "linear-gradient(180deg, rgba(6,15,30,0.42) 0%, rgba(6,15,30,0.0) 100%)",
         }}
       />
 
@@ -577,11 +596,11 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
           </div>
         )}
         <div className="flex items-center gap-3">
-          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-white/40">
+          <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-white/45">
             {qualityTier}
           </span>
           <span className="h-2.5 w-[1px] bg-white/20" />
-          <span className="font-mono text-[10px] tracking-[0.22em] text-white/60">
+          <span className="font-mono text-[10px] tracking-[0.22em] text-white/65">
             {webglFailed ? "STUDIO 4K" : chapterLabel}
           </span>
           <div className="h-[1px] w-16 bg-white/20">
@@ -590,7 +609,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
               style={{ width: `${Math.max(4, scrollPct)}%` }}
             />
           </div>
-          <span className="w-7 text-right font-mono text-[10px] tracking-[0.14em] text-white/50">
+          <span className="w-7 text-right font-mono text-[10px] tracking-[0.14em] text-white/55">
             {String(scrollPct).padStart(2, "0")}%
           </span>
         </div>
