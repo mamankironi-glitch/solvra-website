@@ -104,7 +104,7 @@ export function Navbar({ defaultTheme = "dark" }: NavbarProps) {
         </Link>
 
         {/* Adaptive Editorial Navigation */}
-        <nav className="hidden items-center gap-9 md:flex" aria-label="Navigasi utama">
+        <nav className="hidden items-center gap-5 md:flex lg:gap-9" aria-label="Navigasi utama">
           {NAV_LINKS.map((item) => {
             const isActive =
               item.href === "/projects"

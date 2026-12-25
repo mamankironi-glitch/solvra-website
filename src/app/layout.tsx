@@ -49,7 +49,7 @@ export default function RootLayout({
       lang="id"
       className={`${displayFont.variable} ${bodyFont.variable} ${monoFont.variable} scroll-smooth`}
     >
-      <body className="bg-[#060F1E] font-sans text-white antialiased selection:bg-[#2563EB] selection:text-white">
+      <body className="overflow-x-clip bg-[#060F1E] font-sans text-white antialiased selection:bg-[#2563EB] selection:text-white">
         {children}
       </body>
     </html>

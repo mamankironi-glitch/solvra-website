@@ -22,7 +22,7 @@ export default function ProjectsPage() {
 
   return (
     <SmoothScrollProvider>
-      <div id="top" className="min-h-screen bg-[#F8FAFC] text-[#071224]">
+      <div id="top" className="min-h-screen overflow-x-clip bg-[#F8FAFC] text-[#071224]">
         <CustomCursor />
         <Navbar defaultTheme="light" />
 
@@ -119,10 +119,10 @@ export default function ProjectsPage() {
                 <div className="grid grid-cols-1 gap-6 border-t border-[#E2E8F0] pt-6 sm:grid-cols-3 lg:col-span-6 lg:border-l lg:border-t-0 lg:pl-10 lg:pt-0">
                   <div>
                     <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#64748B]">
-                      Cakupan
+                      Peran
                     </p>
                     <p className="mt-2 text-sm font-medium text-[#071224]">
-                      {ruangAntara.scope}
+                      {ruangAntara.role}
                     </p>
                   </div>
                   <div>
@@ -135,10 +135,10 @@ export default function ProjectsPage() {
                   </div>
                   <div>
                     <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#64748B]">
-                      Sorotan
+                      Hasil
                     </p>
                     <p className="mt-2 text-sm font-medium text-[#071224]">
-                      {ruangAntara.highlights[0]}
+                      {ruangAntara.finalResult.metrics[0]}
                     </p>
                   </div>
                 </div>
@@ -171,10 +171,10 @@ export default function ProjectsPage() {
                   </p>
 
                   <ul className="mt-7 space-y-2.5 border-t border-[#CBD5E1] pt-6 text-sm text-[#1E293B]">
-                    {modulElIpa.highlights.map((h) => (
-                      <li key={h} className="flex items-center gap-2.5">
+                    {modulElIpa.keyFeatures.map((feat) => (
+                      <li key={feat.title} className="flex items-center gap-2.5">
                         <span className="h-1.5 w-1.5 shrink-0 bg-[#2563EB]" />
-                        <span>{h}</span>
+                        <span>{feat.title}</span>
                       </li>
                     ))}
                   </ul>
@@ -294,10 +294,10 @@ export default function ProjectsPage() {
                   </p>
 
                   <ul className="mt-7 space-y-2.5 border-t border-[#CBD5E1] pt-6 text-sm text-[#1E293B]">
-                    {ipaBelajar.highlights.map((h) => (
-                      <li key={h} className="flex items-center gap-2.5">
+                    {ipaBelajar.keyFeatures.map((feat) => (
+                      <li key={feat.title} className="flex items-center gap-2.5">
                         <span className="h-1.5 w-1.5 shrink-0 bg-[#2563EB]" />
-                        <span>{h}</span>
+                        <span>{feat.title}</span>
                       </li>
                     ))}
                   </ul>
