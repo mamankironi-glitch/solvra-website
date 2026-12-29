@@ -110,69 +110,111 @@ const PORTRAIT_LOOK_POINTS = [
 ];
 
 /**
- * Generate a physically grounded architectural equirectangular IBL environment map:
- * - Soft neutral-warm ceiling bounce
- * - Cool daylight window glow on -X
- * - Dark slate floor absorption so dark navy walls & concrete floors keep rich contrast
+ * Generate a 512x256 HDR (FloatType) architectural studio equirectangular IBL map:
+ * - Crisp 3-bay West Curtain Wall Window with dark mullions (HDR radiance ~2.6)
+ * - Overhead warm linear pendant diffusers (HDR radiance ~3.4) & recessed downlights
+ * - Rich dark-slate floor absorption so metals, glass, ceramic & concrete reflect crisp studio lights
  */
 function createArchitecturalIBL(pmrem: THREE.PMREMGenerator): THREE.Texture {
-  const w = 128;
-  const h = 64;
-  const data = new Uint8Array(w * h * 4);
+  const w = 512;
+  const h = 256;
+  const data = new Float32Array(w * h * 4);
 
   for (let y = 0; y < h; y++) {
     const v = y / (h - 1); // 0 = bottom (-Y), 1 = top (+Y)
     const theta = (1 - v) * Math.PI;
     const ny = Math.cos(theta);
+    const sinTheta = Math.sin(theta);
 
     for (let x = 0; x < w; x++) {
       const u = x / (w - 1);
       const phi = (u - 0.5) * Math.PI * 2;
-      const nx = Math.sin(theta) * Math.cos(phi);
+      const nx = sinTheta * Math.cos(phi);
+      const nz = sinTheta * Math.sin(phi);
 
-      // Base architectural gradient: grounded dark floor -> neutral walls -> soft warm ceiling
-      let r = 0.24;
-      let g = 0.26;
-      let b = 0.30;
+      // Base interior wall/ceiling/floor architectural bounce
+      let r = 0.16;
+      let g = 0.18;
+      let b = 0.22;
 
-      if (ny > 0.15) {
-        // Upper hemisphere / ceiling
-        const t = Math.min(1, (ny - 0.15) / 0.85);
-        r = 0.28 + 0.36 * t;
-        g = 0.30 + 0.35 * t;
-        b = 0.34 + 0.32 * t;
-      } else if (ny < -0.1) {
-        // Lower hemisphere / grounded concrete floor bounce
-        const t = Math.min(1, (-ny - 0.1) / 0.9);
-        r = 0.22 * (1 - t * 0.72);
-        g = 0.24 * (1 - t * 0.72);
-        b = 0.27 * (1 - t * 0.70);
+      if (ny > 0.12) {
+        const t = Math.min(1, (ny - 0.12) / 0.88);
+        r = 0.20 + 0.30 * t;
+        g = 0.22 + 0.29 * t;
+        b = 0.26 + 0.27 * t;
+      } else if (ny < -0.08) {
+        const t = Math.min(1, (-ny - 0.08) / 0.92);
+        r = 0.14 * (1 - t * 0.78);
+        g = 0.15 * (1 - t * 0.78);
+        b = 0.18 * (1 - t * 0.76);
       }
 
-      // Cool natural daylight window highlight on -X side
-      if (nx < -0.35 && ny > -0.25 && ny < 0.75) {
-        const win = Math.pow(Math.min(1, (-nx - 0.35) / 0.65), 1.6);
-        r += win * 0.32;
-        g += win * 0.38;
-        b += win * 0.48;
+      // Crisp 3-Bay West Curtain Wall Window (-X) with dark architectural mullions
+      if (nx < -0.42 && ny > -0.18 && ny < 0.72) {
+        const bayCoord = nz * 2.2;
+        const isMullion = Math.abs(bayCoord - Math.round(bayCoord)) < 0.06 || ny > 0.66;
+        if (isMullion) {
+          r *= 0.35;
+          g *= 0.35;
+          b *= 0.40;
+        } else {
+          const winMask = Math.pow(Math.min(1, (-nx - 0.42) / 0.45), 0.75);
+          const skyGrad = 0.75 + 0.25 * Math.max(0, ny);
+          r += winMask * 2.15 * skyGrad;
+          g += winMask * 2.35 * skyGrad;
+          b += winMask * 2.75 * skyGrad;
+        }
+      }
+
+      // Crisp Overhead Warm Linear Pendant Strips (ny > 0.72)
+      if (ny > 0.72) {
+        const strip1 = Math.exp(-Math.pow((nx + 0.25) * 9.0, 2.0)) * (Math.abs(nz) < 0.38 ? 1.0 : 0.0);
+        const strip2 = Math.exp(-Math.pow((nz + 0.12) * 9.0, 2.0)) * (nx > 0.05 && nx < 0.48 ? 1.0 : 0.0);
+        const lum = (strip1 + strip2) * 3.4;
+        r += lum * 1.0;
+        g += lum * 0.91;
+        b += lum * 0.78;
       }
 
       const idx = (y * w + x) * 4;
-      data[idx] = Math.min(255, Math.round(r * 255));
-      data[idx + 1] = Math.min(255, Math.round(g * 255));
-      data[idx + 2] = Math.min(255, Math.round(b * 255));
-      data[idx + 3] = 255;
+      data[idx] = r;
+      data[idx + 1] = g;
+      data[idx + 2] = b;
+      data[idx + 3] = 1.0;
     }
   }
 
-  const eqTex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat);
+  const eqTex = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.FloatType);
   eqTex.mapping = THREE.EquirectangularReflectionMapping;
-  eqTex.colorSpace = THREE.SRGBColorSpace;
+  eqTex.colorSpace = THREE.LinearSRGBColorSpace;
   eqTex.needsUpdate = true;
 
   const envRT = pmrem.fromEquirectangular(eqTex);
   eqTex.dispose();
   return envRT.texture;
+}
+
+/**
+ * Generate a soft Gaussian contact-shadow decal texture for grounding furniture to the floor/rug.
+ */
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 4, size / 2, size / 2, size / 2);
+    grad.addColorStop(0.0, "rgba(4, 8, 16, 0.72)");
+    grad.addColorStop(0.45, "rgba(4, 8, 16, 0.36)");
+    grad.addColorStop(0.78, "rgba(4, 8, 16, 0.08)");
+    grad.addColorStop(1.0, "rgba(4, 8, 16, 0.0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 /**
@@ -537,6 +579,54 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
     blueWash.position.set(2.2, 2.35, -2.75);
     scene.add(blueWash);
 
+    // 6. Multi-Bounce GI Fill Lights (simulates indirect floor/desk bounce like UE5 Lumen)
+    if (tier !== "performance") {
+      const oakBounce = new THREE.PointLight("#f2d4ab", 0.34, 4.8, 2.0);
+      oakBounce.position.set(-2.15, 0.55, -1.35);
+      scene.add(oakBounce);
+
+      const windowBounce = new THREE.PointLight("#c7dfff", 0.30, 5.5, 2.0);
+      windowBounce.position.set(-3.4, 0.45, -0.2);
+      scene.add(windowBounce);
+    }
+
+    // 7. Grounded Soft Contact Shadow Decals under Furniture, Chairs, Planters & Robot
+    const contactTex = createContactShadowTexture();
+    const contactGeo = new THREE.PlaneGeometry(1, 1);
+    const contactMat = new THREE.MeshBasicMaterial({
+      map: contactTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.46,
+    });
+    const contactPlacements: Array<[number, number, number, number, number]> = [
+      [-2.15, 0.009, -1.55, 2.45, 1.15], // Workstation desk
+      [-2.95, 0.009, -1.50, 0.65, 0.75], // Under-desk pedestal
+      [-2.15, 0.010, -0.82, 0.78, 0.78], // Workstation chair
+      [2.05, 0.009, -0.55, 1.48, 2.75],  // Meeting table
+      [1.09, 0.010, 0.23, 0.72, 0.72],   // Meeting chair W1
+      [1.07, 0.010, -0.57, 0.72, 0.72],  // Meeting chair W2
+      [1.11, 0.010, -1.35, 0.72, 0.72],  // Meeting chair W3
+      [3.01, 0.010, 0.21, 0.72, 0.72],   // Meeting chair E1
+      [3.03, 0.010, -0.55, 0.72, 0.72],  // Meeting chair E2
+      [3.00, 0.010, -1.37, 0.72, 0.72],  // Meeting chair E3
+      [2.05, 0.005, -2.91, 2.55, 0.65],  // Credenza
+      [1.75, 0.005, 2.72, 1.75, 0.65],   // Visitor bench
+      [4.29, 0.005, 1.68, 0.55, 2.05],   // Shelving unit
+      [-3.48, 0.005, -1.82, 0.65, 0.65], // Robot assistant
+      [-3.90, 0.005, -2.66, 0.58, 0.58], // Planter NW
+      [3.96, 0.005, -2.68, 0.58, 0.58],  // Planter NE
+      [-3.92, 0.005, 2.42, 0.52, 0.52],  // Planter SW
+      [-4.02, 0.005, 0.88, 0.62, 1.68],  // Water basin
+    ];
+    for (const [cx, cy, cz, sx, sz] of contactPlacements) {
+      const m = new THREE.Mesh(contactGeo, contactMat);
+      m.rotation.x = -Math.PI / 2;
+      m.position.set(cx, cy, cz);
+      m.scale.set(sx, sz, 1);
+      scene.add(m);
+    }
+
     const desktopPosCurve = new THREE.CatmullRomCurve3(DESKTOP_POS_POINTS, false, "catmullrom", 0.5);
     const desktopLookCurve = new THREE.CatmullRomCurve3(DESKTOP_LOOK_POINTS, false, "catmullrom", 0.5);
     const portraitPosCurve = new THREE.CatmullRomCurve3(PORTRAIT_POS_POINTS, false, "catmullrom", 0.5);
@@ -808,6 +898,9 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       composer?.dispose();
       composerRT?.dispose();
       floorReflector?.dispose();
+      contactGeo.dispose();
+      contactMat.dispose();
+      contactTex.dispose();
       for (const s of shaftMeshes) {
         s.geometry.dispose();
         (s.material as THREE.Material).dispose();
@@ -839,7 +932,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
   }, [onLoadProgress, onStudioReady]);
 
   return (
-    <div className="fixed inset-0 z-0 overflow-hidden bg-[#050c18]" aria-hidden="true">
+    <div className="fixed inset-0 z-0 h-[100dvh] w-screen overflow-hidden bg-[#050c18]" aria-hidden="true">
       {/* Instant photorealistic 4K-derived fallback poster */}
       <img
         src="/studio-fallback.jpg"
