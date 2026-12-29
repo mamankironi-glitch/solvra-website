@@ -8,7 +8,42 @@ import { Reflector } from "three/examples/jsm/objects/Reflector.js";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+
+const FilmicGradingShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uContrast: { value: 1.045 },
+    uVignette: { value: 0.10 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uContrast;
+    uniform float uVignette;
+    varying vec2 vUv;
+    void main() {
+      vec4 col = texture2D(tDiffuse, vUv);
+      // Subtle filmic S-curve contrast & clean architectural split-tone
+      col.rgb = (col.rgb - 0.5) * uContrast + 0.5;
+      float luma = dot(col.rgb, vec3(0.2126, 0.7152, 0.0722));
+      float shadowMask = 1.0 - smoothstep(0.0, 0.45, luma);
+      col.rgb += vec3(-0.004, 0.0, 0.007) * shadowMask;
+      // Subtle radial vignette
+      float dist = distance(vUv, vec2(0.5));
+      float vig = 1.0 - smoothstep(0.45, 0.95, dist) * uVignette;
+      col.rgb *= vig;
+      gl_FragColor = vec4(max(col.rgb, 0.0), col.a);
+    }
+  `,
+};
 
 export type QualityTier = "high" | "balanced" | "performance";
 
@@ -385,11 +420,12 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       composer.addPass(new RenderPass(scene, camera));
       bloomPass = new UnrealBloomPass(
         new THREE.Vector2(container.clientWidth, container.clientHeight),
-        0.20, // subtle controlled bloom strength
-        0.34, // tight radius
+        0.18, // subtle controlled bloom strength
+        0.30, // tight radius
         1.08  // threshold > 1.0: ONLY HDR emissives bloom, zero white wall haze
       );
       composer.addPass(bloomPass);
+      composer.addPass(new ShaderPass(FilmicGradingShader));
       composer.addPass(new OutputPass());
     }
 
@@ -397,7 +433,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
     let floorReflector: Reflector | null = null;
     if (tier !== "performance") {
       const reflGeo = new THREE.PlaneGeometry(8.8, 6.2);
-      const reflRes = tier === "high" ? 512 : 256;
+      const reflRes = tier === "high" ? 1024 : 512;
       floorReflector = new Reflector(reflGeo, {
         clipBias: 0.003,
         textureWidth: reflRes,
@@ -466,7 +502,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
     sun.position.set(-7.8, 4.9, 1.9);
     sun.target.position.set(1.2, 0.5, -1.2);
     if (renderer.shadowMap.enabled) {
-      const shadowRes = tier === "high" ? 2048 : 1024;
+      const shadowRes = tier === "high" ? 4096 : 2048;
       sun.castShadow = true;
       sun.shadow.mapSize.set(shadowRes, shadowRes);
       sun.shadow.camera.near = 1;
@@ -582,8 +618,10 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
               if (mat.aoMap) {
                 mat.aoMapIntensity = 0.65;
               }
-              if (mat.map) {
-                mat.map.anisotropy = tier === "high" ? 8 : 4;
+              const aniso = tier === "high" ? 16 : tier === "balanced" ? 8 : 4;
+              const maxAniso = Math.min(aniso, renderer.capabilities.getMaxAnisotropy());
+              for (const tex of [mat.map, mat.normalMap, mat.roughnessMap, mat.aoMap]) {
+                if (tex) tex.anisotropy = maxAniso;
               }
             }
             if (classifyInteractiveMesh(obj.name)) {
