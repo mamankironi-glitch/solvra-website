@@ -86,28 +86,59 @@ const DESKTOP_LOOK_POINTS = [
   new THREE.Vector3(0.36, 1.26, -1.62),
 ];
 
-// Dedicated Portrait / Smartphone Camera Spline
+// Dedicated Tablet Camera Spline (Balanced framing for 768x1024 / 820x1180)
+const TABLET_POS_POINTS = [
+  new THREE.Vector3(-1.45, 1.58, 2.35),
+  new THREE.Vector3(-1.10, 1.38, 0.55),
+  new THREE.Vector3(-1.55, 1.28, 0.15),
+  new THREE.Vector3(-2.35, 1.30, -0.05),
+  new THREE.Vector3(-0.85, 1.45, 1.45),
+  new THREE.Vector3(0.05, 1.46, 1.88),
+  new THREE.Vector3(0.45, 1.50, 2.15),
+  new THREE.Vector3(-1.15, 1.52, 2.45),
+];
+
+const TABLET_LOOK_POINTS = [
+  new THREE.Vector3(-1.15, 1.06, -1.75),
+  new THREE.Vector3(-2.12, 1.10, -1.95),
+  new THREE.Vector3(-2.15, 1.02, -1.68),
+  new THREE.Vector3(-3.32, 1.08, -1.95),
+  new THREE.Vector3(0.55, 1.14, -1.95),
+  new THREE.Vector3(2.10, 1.08, -1.35),
+  new THREE.Vector3(2.05, 1.06, -1.55),
+  new THREE.Vector3(0.15, 1.12, -1.65),
+];
+
+// Dedicated Smartphone Portrait Camera Spline (360x800 .. 430x932)
+// Diagonal 3/4 framing keeps primary hero objects centered in upper 60% above bottom Hero text
 const PORTRAIT_POS_POINTS = [
-  new THREE.Vector3(-1.85, 1.62, 2.92),
-  new THREE.Vector3(-1.45, 1.38, 0.85),
-  new THREE.Vector3(-2.05, 1.28, 0.45),
-  new THREE.Vector3(-2.45, 1.28, 0.35),
-  new THREE.Vector3(-0.65, 1.48, 1.85),
-  new THREE.Vector3(0.35, 1.45, 2.25),
-  new THREE.Vector3(0.75, 1.52, 2.48),
-  new THREE.Vector3(-1.20, 1.54, 2.85),
+  new THREE.Vector3(-0.32, 1.56, 1.42),
+  new THREE.Vector3(-0.82, 1.42, 0.30),
+  new THREE.Vector3(-1.22, 1.28, -0.32),
+  new THREE.Vector3(-2.22, 1.36, -0.12),
+  new THREE.Vector3(-0.52, 1.52, 1.18),
+  new THREE.Vector3(-0.22, 1.54, 1.78),
+  new THREE.Vector3(0.38, 1.48, 1.98),
+  new THREE.Vector3(-0.62, 1.56, 2.18),
 ];
 
 const PORTRAIT_LOOK_POINTS = [
-  new THREE.Vector3(-0.45, 1.12, -1.65),
-  new THREE.Vector3(-2.15, 1.20, -2.10),
-  new THREE.Vector3(-2.15, 1.05, -1.65),
-  new THREE.Vector3(-3.25, 1.06, -1.85),
-  new THREE.Vector3(0.35, 1.22, -1.95),
-  new THREE.Vector3(2.05, 1.22, -1.65),
-  new THREE.Vector3(1.95, 1.18, -1.65),
-  new THREE.Vector3(0.15, 1.20, -1.65),
+  new THREE.Vector3(-2.12, 0.96, -1.68),
+  new THREE.Vector3(-2.15, 0.98, -1.75),
+  new THREE.Vector3(-2.05, 0.92, -1.65),
+  new THREE.Vector3(-3.40, 1.15, -2.25),
+  new THREE.Vector3(1.65, 1.08, -1.65),
+  new THREE.Vector3(2.05, 0.96, -0.65),
+  new THREE.Vector3(2.15, 0.98, -1.35),
+  new THREE.Vector3(0.15, 1.08, -1.65),
 ];
+
+function getCameraPreset(w: number, h: number): { mode: "desktop" | "tablet" | "mobile"; fov: number } {
+  const aspect = w / Math.max(1, h);
+  if (aspect >= 1.15) return { mode: "desktop", fov: 42 };
+  if (aspect >= 0.72) return { mode: "tablet", fov: 52 };
+  return { mode: "mobile", fov: 62 };
+}
 
 /**
  * Generate a 512x256 HDR (FloatType) architectural studio equirectangular IBL map:
@@ -439,9 +470,9 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
     scene.environmentIntensity = 0.40;
 
     const aspect = container.clientWidth / Math.max(1, container.clientHeight);
-    const isPortraitInitial = aspect < 1.0;
+    const initialFov = getCameraPreset(container.clientWidth, container.clientHeight).fov;
     const camera = new THREE.PerspectiveCamera(
-      isPortraitInitial ? 56 : 46,
+      initialFov,
       aspect,
       0.08,
       60
@@ -629,6 +660,8 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
 
     const desktopPosCurve = new THREE.CatmullRomCurve3(DESKTOP_POS_POINTS, false, "catmullrom", 0.5);
     const desktopLookCurve = new THREE.CatmullRomCurve3(DESKTOP_LOOK_POINTS, false, "catmullrom", 0.5);
+    const tabletPosCurve = new THREE.CatmullRomCurve3(TABLET_POS_POINTS, false, "catmullrom", 0.5);
+    const tabletLookCurve = new THREE.CatmullRomCurve3(TABLET_LOOK_POINTS, false, "catmullrom", 0.5);
     const portraitPosCurve = new THREE.CatmullRomCurve3(PORTRAIT_POS_POINTS, false, "catmullrom", 0.5);
     const portraitLookCurve = new THREE.CatmullRomCurve3(PORTRAIT_LOOK_POINTS, false, "catmullrom", 0.5);
 
@@ -743,10 +776,18 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
 
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2(99, 99);
-    const activePosCurve = () =>
-      container.clientWidth < container.clientHeight ? portraitPosCurve : desktopPosCurve;
-    const activeLookCurve = () =>
-      container.clientWidth < container.clientHeight ? portraitLookCurve : desktopLookCurve;
+    const activePosCurve = () => {
+      const { mode } = getCameraPreset(container.clientWidth, container.clientHeight);
+      if (mode === "mobile") return portraitPosCurve;
+      if (mode === "tablet") return tabletPosCurve;
+      return desktopPosCurve;
+    };
+    const activeLookCurve = () => {
+      const { mode } = getCameraPreset(container.clientWidth, container.clientHeight);
+      if (mode === "mobile") return portraitLookCurve;
+      if (mode === "tablet") return tabletLookCurve;
+      return desktopLookCurve;
+    };
 
     const targetPos = activePosCurve().getPoint(0);
     const targetLook = activeLookCurve().getPoint(0);
@@ -781,7 +822,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       const w = container.clientWidth;
       const h = Math.max(1, container.clientHeight);
       camera.aspect = w / h;
-      camera.fov = w < h ? 56 : 42;
+      camera.fov = getCameraPreset(w, h).fov;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       if (composer && bloomPass) {
@@ -827,7 +868,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
         const easeOut = 1 - Math.pow(1 - entryT, 3);
         targetPos.x += (1 - easeOut) * -0.20;
         targetPos.z += (1 - easeOut) * 0.24;
-        const baseFov = container.clientWidth < container.clientHeight ? 56 : 42;
+        const baseFov = getCameraPreset(container.clientWidth, container.clientHeight).fov;
         camera.fov = THREE.MathUtils.lerp(baseFov + 4, baseFov, easeOut);
         camera.updateProjectionMatrix();
       }
