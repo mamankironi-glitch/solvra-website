@@ -4,6 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { DRACOLoader } from "three/examples/jsm/loaders/DRACOLoader.js";
+import { Reflector } from "three/examples/jsm/objects/Reflector.js";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 
 export type QualityTier = "high" | "balanced" | "performance";
 
@@ -135,6 +140,109 @@ function createArchitecturalIBL(pmrem: THREE.PMREMGenerator): THREE.Texture {
   return envRT.texture;
 }
 
+/**
+ * Inject subtle Fresnel-based rim lighting on hero & furniture contours (never flat or neon).
+ */
+function applyFresnelRimShader(mat: THREE.MeshStandardMaterial, strength = 0.10) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRimStrength = { value: strength };
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nvarying vec3 vWorldNormalRim;"
+      )
+      .replace(
+        "#include <worldpos_vertex>",
+        "#include <worldpos_vertex>\nvWorldNormalRim = normalize(mat3(modelMatrix) * objectNormal);"
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nuniform float uRimStrength;\nvarying vec3 vWorldNormalRim;"
+      )
+      .replace(
+        "#include <dithering_fragment>",
+        `
+        float rimNdotV = clamp(dot(normalize(vNormal), normalize(vViewPosition)), 0.0, 1.0);
+        float rimTerm = pow(1.0 - rimNdotV, 4.0) * clamp(vWorldNormalRim.y * 0.5 + 0.55, 0.15, 1.0);
+        gl_FragColor.rgb += vec3(0.76, 0.87, 1.0) * rimTerm * uRimStrength;
+        #include <dithering_fragment>
+        `
+      );
+  };
+  mat.customProgramCacheKey = () => `fresnel_rim_${strength.toFixed(2)}`;
+}
+
+/**
+ * Inject organic Subsurface Scattering (SSS) wrap-lighting & backlit translucency on botanical leaves.
+ */
+function applyPlantSSSShader(mat: THREE.MeshStandardMaterial) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = { value: new THREE.Vector3(-7.8, 4.9, 1.9).normalize() };
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        "#include <common>\nuniform vec3 uSunDir;"
+      )
+      .replace(
+        "#include <dithering_fragment>",
+        `
+        vec3 sssViewDir = normalize(vViewPosition);
+        vec3 sssSunView = normalize((viewMatrix * vec4(uSunDir, 0.0)).xyz);
+        float backScatter = pow(clamp(dot(sssViewDir, -sssSunView), 0.0, 1.0), 2.8);
+        float wrapDiff = clamp(dot(normalize(vNormal), sssSunView) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 sssColor = vec3(0.16, 0.42, 0.08);
+        gl_FragColor.rgb += sssColor * (backScatter * 0.28 + wrapDiff * 0.08);
+        #include <dithering_fragment>
+        `
+      );
+  };
+  mat.customProgramCacheKey = () => "plant_sss_v1";
+}
+
+/**
+ * Inject animated dual-layer Water Caustics onto the dark basalt water basin bed.
+ */
+function applyWaterCausticsShader(mat: THREE.MeshStandardMaterial, timeUniform: { value: number }) {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vCausticUv;")
+      .replace("#include <uv_vertex>", "#include <uv_vertex>\nvCausticUv = uv;");
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+        uniform float uTime;
+        varying vec2 vCausticUv;
+        float causticPattern(vec2 p, float t) {
+          vec2 i = p;
+          float c = 1.0;
+          float inten = 0.0055;
+          for (int n = 0; n < 3; n++) {
+            float fn = float(n + 1);
+            float time = t * (0.65 - 0.18 * fn);
+            i = p + vec2(cos(time - i.x) + sin(time + i.y), sin(time - i.y) + cos(time + i.x));
+            c += 1.0 / length(vec2(p.x / (sin(i.x + time) / inten), p.y / (cos(i.y + time) / inten)));
+          }
+          c /= 3.0;
+          c = 1.17 - pow(c, 1.4);
+          return pow(abs(c), 7.0);
+        }`
+      )
+      .replace(
+        "#include <dithering_fragment>",
+        `
+        vec2 cUv = vCausticUv * vec2(4.0, 12.0);
+        float caust = causticPattern(cUv, uTime);
+        gl_FragColor.rgb += vec3(0.45, 0.78, 1.0) * clamp(caust, 0.0, 1.2) * 0.42;
+        #include <dithering_fragment>
+        `
+      );
+  };
+  mat.customProgramCacheKey = () => "water_caustics_v1";
+}
+
 function detectQualityTier(gl: WebGLRenderingContext | WebGL2RenderingContext): QualityTier {
   const w = window.innerWidth;
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -229,9 +337,9 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, dprCap));
       renderer.setSize(container.clientWidth, container.clientHeight);
-      // AgX Tone Mapping matches Blender 5.0's AgX color management with natural highlight roll-off
-      renderer.toneMapping = THREE.AgXToneMapping;
-      renderer.toneMappingExposure = 0.90;
+      // ACES Filmic Tone Mapping for cinematic highlight roll-off, rich midtones & contrast
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 0.96;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.shadowMap.enabled = tier !== "performance";
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -245,6 +353,8 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color("#071224");
+    // Subtle volumetric depth fog (preserves foreground clarity while adding architectural depth)
+    scene.fog = new THREE.FogExp2("#0d1829", 0.018);
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = createArchitecturalIBL(pmrem);
@@ -259,6 +369,92 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       0.08,
       60
     );
+
+    // Controlled Post-Processing (ACES + HalfFloat HDR Emissive Bloom only for intensities > 1.08)
+    let composer: EffectComposer | null = null;
+    let bloomPass: UnrealBloomPass | null = null;
+    let composerRT: THREE.WebGLRenderTarget | null = null;
+    if (tier !== "performance") {
+      const rtW = Math.max(1, Math.floor(container.clientWidth * renderer.getPixelRatio()));
+      const rtH = Math.max(1, Math.floor(container.clientHeight * renderer.getPixelRatio()));
+      composerRT = new THREE.WebGLRenderTarget(rtW, rtH, {
+        type: THREE.HalfFloatType,
+        samples: tier === "high" && renderer.capabilities.isWebGL2 ? 4 : 0,
+      });
+      composer = new EffectComposer(renderer, composerRT);
+      composer.addPass(new RenderPass(scene, camera));
+      bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(container.clientWidth, container.clientHeight),
+        0.20, // subtle controlled bloom strength
+        0.34, // tight radius
+        1.08  // threshold > 1.0: ONLY HDR emissives bloom, zero white wall haze
+      );
+      composer.addPass(bloomPass);
+      composer.addPass(new OutputPass());
+    }
+
+    // Subtle Planar Reflection on Polished Concrete Floor (high & balanced tiers)
+    let floorReflector: Reflector | null = null;
+    if (tier !== "performance") {
+      const reflGeo = new THREE.PlaneGeometry(8.8, 6.2);
+      const reflRes = tier === "high" ? 512 : 256;
+      floorReflector = new Reflector(reflGeo, {
+        clipBias: 0.003,
+        textureWidth: reflRes,
+        textureHeight: reflRes,
+        color: 0x9fb2c9,
+      });
+      floorReflector.rotation.x = -Math.PI / 2;
+      floorReflector.position.set(0, 0.0025, 0);
+      const reflMat = floorReflector.material as THREE.ShaderMaterial;
+      reflMat.transparent = true;
+      reflMat.depthWrite = false;
+      reflMat.fragmentShader = reflMat.fragmentShader.replace(
+        "gl_FragColor = vec4( blendOverlay( base.rgb, color ), 1.0 );",
+        "gl_FragColor = vec4( blendOverlay( base.rgb, color ) * 0.78, 0.11 );"
+      );
+      scene.add(floorReflector);
+    }
+
+    // Subtle Volumetric Sunlight Shafts from West Curtain Window (high & balanced tiers)
+    const shaftMeshes: THREE.Mesh[] = [];
+    if (tier !== "performance") {
+      const shaftGeo = new THREE.PlaneGeometry(2.6, 3.6);
+      for (let i = 0; i < 2; i++) {
+        const shaftMat = new THREE.ShaderMaterial({
+          transparent: true,
+          depthWrite: false,
+          side: THREE.DoubleSide,
+          blending: THREE.AdditiveBlending,
+          uniforms: {
+            uColor: { value: new THREE.Color("#dbeafe") },
+            uOpacity: { value: i === 0 ? 0.038 : 0.028 },
+          },
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform vec3 uColor;
+            uniform float uOpacity;
+            varying vec2 vUv;
+            void main() {
+              float edgeX = smoothstep(0.0, 0.35, vUv.x) * smoothstep(1.0, 0.65, vUv.x);
+              float fadeY = smoothstep(0.0, 0.45, vUv.y) * smoothstep(1.0, 0.15, vUv.y);
+              gl_FragColor = vec4(uColor, edgeX * fadeY * uOpacity);
+            }
+          `,
+        });
+        const shaft = new THREE.Mesh(shaftGeo, shaftMat);
+        shaft.position.set(-3.1 + i * 0.9, 1.55, -0.65 + i * 1.15);
+        shaft.rotation.set(0.22, Math.PI / 2 - 0.32, -0.45);
+        shaftMeshes.push(shaft);
+        scene.add(shaft);
+      }
+    }
 
     // Physically Calibrated Architectural Lighting Rig (Zero Overexposure, Zero Bloom Haze)
     // 1. Soft sky-to-floor ambient bounce
@@ -279,8 +475,9 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       sun.shadow.camera.right = 6;
       sun.shadow.camera.top = 5;
       sun.shadow.camera.bottom = -5;
-      sun.shadow.bias = -0.0003;
+      sun.shadow.bias = -0.00025;
       sun.shadow.normalBias = 0.015;
+      sun.shadow.radius = 2.6;
     }
     scene.add(sun);
     scene.add(sun.target);
@@ -311,6 +508,8 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
 
     const interactiveMeshes: THREE.Mesh[] = [];
     const pulseMaterials: THREE.MeshStandardMaterial[] = [];
+    const timeUniform = { value: 0 };
+    let waterSurfaceMat: THREE.MeshStandardMaterial | null = null;
     let disposed = false;
     let readyTimestamp = 0;
 
@@ -341,10 +540,10 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
                 mat.transparent = true;
                 mat.opacity = 0.72;
               } else if (mat.name === "Mat_LED_ElectricBlue") {
-                mat.emissiveIntensity = 1.25;
+                mat.emissiveIntensity = 1.65;
                 pulseMaterials.push(mat);
               } else if (mat.name === "Mat_LED_WarmWhite") {
-                mat.emissiveIntensity = 1.35;
+                mat.emissiveIntensity = 1.50;
               } else if (
                 mat.name === "Mat_Screen_HeroUI" ||
                 mat.name === "Mat_Screen_MeetingUI" ||
@@ -355,8 +554,33 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
               } else if (mat.name === "Mat_Plant_Leaf") {
                 mat.roughness = 0.54;
                 mat.metalness = 0.0;
+                if (tier !== "performance") applyPlantSSSShader(mat);
               } else if (mat.name === "Mat_Wall_White" || mat.name === "Mat_Wall_LightGrey") {
                 mat.roughness = 0.78;
+              } else if (mat.name === "Mat_Water_Surface") {
+                mat.transparent = true;
+                mat.opacity = 0.72;
+                mat.roughness = 0.04;
+                mat.metalness = 0.15;
+                waterSurfaceMat = mat;
+              } else if (mat.name === "Mat_Water_Caustics") {
+                mat.roughness = 0.24;
+                if (tier !== "performance") applyWaterCausticsShader(mat, timeUniform);
+              } else if (
+                tier !== "performance" &&
+                (mat.name === "Mat_Ceramic_White" ||
+                  mat.name === "Mat_Fabric_Navy" ||
+                  mat.name === "Mat_Fabric_Grey" ||
+                  mat.name === "Mat_Metal_Aluminum" ||
+                  mat.name === "Mat_Metal_Charcoal" ||
+                  mat.name === "Mat_Wood_Oak" ||
+                  mat.name === "Mat_Wood_Oak_Rot90")
+              ) {
+                const rimAmt = mat.name === "Mat_Ceramic_White" ? 0.14 : 0.09;
+                applyFresnelRimShader(mat, rimAmt);
+              }
+              if (mat.aoMap) {
+                mat.aoMapIntensity = 0.65;
               }
               if (mat.map) {
                 mat.map.anisotropy = tier === "high" ? 8 : 4;
@@ -432,6 +656,10 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       camera.fov = w < h ? 56 : 42;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      if (composer && bloomPass) {
+        composer.setSize(w, h);
+        bloomPass.setSize(w, h);
+      }
     };
 
     const onContextLost = (e: Event) => {
@@ -453,6 +681,10 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       if (document.hidden) return;
 
       const tSec = now * 0.001;
+      timeUniform.value = tSec;
+      if (waterSurfaceMat) {
+        waterSurfaceMat.roughness = 0.035 + Math.sin(tSec * 1.8) * 0.012;
+      }
       const scrollLerp = isReducedMotion ? 0.18 : 0.042;
       smoothScroll += (targetScroll - smoothScroll) * scrollLerp;
       smoothMouseX += (mouseX - smoothMouseX) * 0.035;
@@ -490,7 +722,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
 
       const pulse = 1.0 + Math.sin(tSec * 1.4) * 0.12;
       for (let i = 0; i < pulseMaterials.length; i++) {
-        pulseMaterials[i].emissiveIntensity = 1.2 * pulse;
+        pulseMaterials[i].emissiveIntensity = 1.55 * pulse;
       }
 
       if (
@@ -520,7 +752,11 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
         setScrollPct(pctInt);
       }
 
-      renderer.render(scene, camera);
+      if (composer) {
+        composer.render();
+      } else {
+        renderer.render(scene, camera);
+      }
     };
     rafId = requestAnimationFrame(animate);
 
@@ -531,6 +767,13 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("resize", onResize);
       renderer.domElement.removeEventListener("webglcontextlost", onContextLost);
+      composer?.dispose();
+      composerRT?.dispose();
+      floorReflector?.dispose();
+      for (const s of shaftMeshes) {
+        s.geometry.dispose();
+        (s.material as THREE.Material).dispose();
+      }
       dracoLoader.dispose();
       pmrem.dispose();
       envTex.dispose();
