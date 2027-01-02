@@ -451,6 +451,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.shadowMap.enabled = tier !== "performance";
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      renderer.shadowMap.autoUpdate = false;
       container.appendChild(renderer.domElement);
     } catch {
       setWebglFailed(true);
@@ -487,7 +488,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       const rtH = Math.max(1, Math.floor(container.clientHeight * renderer.getPixelRatio()));
       composerRT = new THREE.WebGLRenderTarget(rtW, rtH, {
         type: THREE.HalfFloatType,
-        samples: tier === "high" && renderer.capabilities.isWebGL2 ? 4 : 0,
+        samples: tier === "high" && renderer.capabilities.isWebGL2 ? 2 : 0,
       });
       composer = new EffectComposer(renderer, composerRT);
       composer.addPass(new RenderPass(scene, camera));
@@ -753,6 +754,9 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
           }
         });
         scene.add(root);
+        if (renderer.shadowMap.enabled) {
+          renderer.shadowMap.needsUpdate = true;
+        }
         readyTimestamp = performance.now();
         setIsReady(true);
         onLoadProgress?.(100);
@@ -804,10 +808,45 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
     let lastHoverZone: string | null = null;
     let lastPctInt = -1;
     let lastRaycastTime = 0;
+    let isCanvasVisible = true;
+    let lastInteractionTime = performance.now();
+    let lastRenderTime = 0;
+    let reflSkip = 0;
+    let reflNeedsUpdate = true;
+    const lastReflPos = new THREE.Vector3(999, 999, 999);
+
+    if (floorReflector) {
+      const origOnBeforeRender = floorReflector.onBeforeRender;
+      floorReflector.onBeforeRender = function (r, s, c, g, m, grp) {
+        reflSkip++;
+        if (reflNeedsUpdate && reflSkip % 2 === 1) {
+          origOnBeforeRender.call(this, r, s, c, g, m, grp);
+          reflNeedsUpdate = false;
+        }
+      };
+    }
+
+    const updateCanvasVisibility = () => {
+      const vh = window.innerHeight;
+      const heroEl = document.querySelector("section");
+      const tentangEl = document.getElementById("tentang");
+      const kontakEl = document.getElementById("kontak");
+      const visibleEls = [heroEl, tentangEl, kontakEl].filter(Boolean) as Element[];
+      if (visibleEls.length === 0) {
+        isCanvasVisible = true;
+        return;
+      }
+      isCanvasVisible = visibleEls.some((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.bottom > -120 && rect.top < vh + 120;
+      });
+    };
 
     const onScroll = () => {
       const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
       targetScroll = Math.max(0, Math.min(1, window.scrollY / maxScroll));
+      lastInteractionTime = performance.now();
+      updateCanvasVisibility();
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -815,6 +854,7 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       mouseY = (e.clientY / window.innerHeight - 0.5) * 2;
       pointerNdc.x = mouseX;
       pointerNdc.y = -mouseY;
+      lastInteractionTime = performance.now();
     };
 
     const onResize = () => {
@@ -829,6 +869,9 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
         composer.setSize(w, h);
         bloomPass.setSize(w, h);
       }
+      lastInteractionTime = performance.now();
+      reflNeedsUpdate = true;
+      updateCanvasVisibility();
     };
 
     const onContextLost = (e: Event) => {
@@ -847,7 +890,15 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
 
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
-      if (document.hidden) return;
+      if (document.hidden || !isCanvasVisible) return;
+
+      // Cap idle breathing render rate to ~30fps when user hasn't interacted for >1.2s; 60fps during scroll/mouse/entry
+      const isActive =
+        (readyTimestamp > 0 && now - readyTimestamp < 3200) ||
+        now - lastInteractionTime < 1200 ||
+        Math.abs(targetScroll - smoothScroll) > 0.0008;
+      if (!isActive && now - lastRenderTime < 32) return;
+      lastRenderTime = now;
 
       const tSec = now * 0.001;
       timeUniform.value = tSec;
@@ -868,9 +919,13 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
         const easeOut = 1 - Math.pow(1 - entryT, 3);
         targetPos.x += (1 - easeOut) * -0.20;
         targetPos.z += (1 - easeOut) * 0.24;
-        const baseFov = getCameraPreset(container.clientWidth, container.clientHeight).fov;
-        camera.fov = THREE.MathUtils.lerp(baseFov + 4, baseFov, easeOut);
-        camera.updateProjectionMatrix();
+        if (entryT < 1) {
+          const baseFov = getCameraPreset(container.clientWidth, container.clientHeight).fov;
+          camera.fov = THREE.MathUtils.lerp(baseFov + 4, baseFov, easeOut);
+          camera.updateProjectionMatrix();
+        } else {
+          readyTimestamp = -1;
+        }
       }
 
       if (!isReducedMotion) {
@@ -888,6 +943,10 @@ export function StudioCanvas3D({ onLoadProgress, onStudioReady }: StudioCanvas3D
       currentLook.lerp(targetLook, camLerp);
       camera.position.copy(currentPos);
       camera.lookAt(currentLook);
+      if (camera.position.distanceToSquared(lastReflPos) > 0.0001) {
+        lastReflPos.copy(camera.position);
+        reflNeedsUpdate = true;
+      }
 
       const pulse = 1.0 + Math.sin(tSec * 1.4) * 0.12;
       for (let i = 0; i < pulseMaterials.length; i++) {
